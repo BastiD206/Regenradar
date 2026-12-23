@@ -92,7 +92,9 @@ def log(*a):
 
 
 def get(url):
-    r = requests.get(url, headers=HEADERS, timeout=120)
+    # Zwischenspeicher umgehen: der DWD-Server (bzw. ein Cache davor) lieferte sonst veraltete Verzeichnislisten
+    params = {"t": int(dt.datetime.now(dt.timezone.utc).timestamp())} if url.endswith("/") else None
+    r = requests.get(url, params=params, headers={**HEADERS, "Cache-Control": "no-cache", "Pragma": "no-cache"}, timeout=120)
     r.raise_for_status()
     return r
 
@@ -482,6 +484,23 @@ def main():
         sys.exit(2)
     parse = lambda s: dt.datetime.strptime(s, "%Y%m%d_%H%M").replace(tzinfo=UTC)
     log("Dateien im DWD-Verzeichnis:", len(stamps), "| neueste:", stamps[-1])
+
+    # Liste veraltet? Dann neuere Dateien direkt über ihren Namen suchen
+    now = dt.datetime.now(UTC)
+    log("Jetzt (UTC):", now.strftime("%Y%m%d_%H%M"))
+    if now - parse(stamps[-1]) > dt.timedelta(minutes=12):
+        t, found = parse(stamps[-1]) + dt.timedelta(minutes=5), []
+        t = max(t, now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0) - dt.timedelta(hours=3))
+        while t <= now:
+            s = t.strftime("%Y%m%d_%H%M")
+            try:
+                if requests.head(f"{BASE}composite_rv_{s}.tar", headers=HEADERS, timeout=15).status_code == 200:
+                    found.append(s)
+            except requests.RequestException:
+                pass
+            t += dt.timedelta(minutes=5)
+        stamps = sorted(set(stamps + found))
+        log("Liste war veraltet, direkt gefunden:", len(found), "| neueste:", stamps[-1])
 
     # neueste vollständige Datei (die allerletzte ist manchmal noch im Upload)
     cur, geo, latest = None, None, None
