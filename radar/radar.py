@@ -350,11 +350,29 @@ def list_hd5(sub, pattern):
     return sorted(set(re.findall(pattern, html)))
 
 
+def box_mean(a, k=9):
+    """Mittelwert je Pixel über ein k x k Fenster (rund 2 km)"""
+    r = k // 2
+    c = np.pad(a.astype(np.float64), ((r + 1, r), (r + 1, r)), mode="edge").cumsum(0).cumsum(1)
+    return ((c[k:, k:] - c[:-k, k:] - c[k:, :-k] + c[:-k, :-k]) / (k * k)).astype(np.float32)
+
+
+def calibrate(fine, ground):
+    """Feine 250-m-Struktur (DMAX) auf die bodennahe Stärke (RV) umrechnen"""
+    f = np.nan_to_num(fine)
+    g = np.where(np.isfinite(ground), ground, f)          # außerhalb von RV bleibt DMAX
+    mf, mg = box_mean(f), box_mean(g)
+    with np.errstate(all="ignore"):
+        res = np.where(mf > 0.05, f * np.minimum(mg / mf, 1.5), g)
+    res[(mg < 0.05) | (res < 0.1)] = np.nan               # am Boden trocken (z. B. Verdunstung)
+    return res.astype(np.float32)
+
+
 def product_250(out, manifest):
     stamps = list_hd5("composite/dmax", r"composite_dmax_(\d{8}_\d{4})-hd5")
     if not stamps:
         raise RuntimeError("keine dmax-Dateien gefunden")
-    frames, latest_dbz, remap = [], None, None
+    frames, latest_dbz, remap, rv_remap = [], None, None, None
     for s in stamps[-N250:]:
         try:
             dbz, geo, when, qty = read_composite(get(f"{ROOT}composite/dmax/composite_dmax_{s}-hd5").content)
@@ -366,7 +384,15 @@ def product_250(out, manifest):
             remap = build_remapper(geo, dbz.shape, BOUNDS250, WIDTH250)
         t = dt.datetime.strptime(s, "%Y%m%d_%H%M").replace(tzinfo=UTC)
         name = f"r250_{s}.png"
-        save_png(remap(dbz_to_rate(dbz)), PARAMS["radar250"], os.path.join(out, name))
+        try:
+            rv, rv_geo = load_tar(s, t, only_analysis=True)
+            if rv_remap is None:
+                rv_remap = build_remapper(rv_geo, rv[0][1].shape, BOUNDS250, WIDTH250)
+            ground = rv_remap(rv[0][1])
+        except Exception as e:
+            log("  RV zu", s, "fehlt, Bild ausgelassen:", repr(e))
+            continue
+        save_png(calibrate(remap(dbz_to_rate(dbz)), ground), PARAMS["radar250"], os.path.join(out, name))
         frames.append({"valid": iso(t), "file": name, "kind": "obs"})
         latest_dbz, latest_t = dbz, t
     if not frames:
