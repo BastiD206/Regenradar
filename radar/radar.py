@@ -231,6 +231,9 @@ def load_tar(stamp, base, only_analysis=False, verbose=False):
             for m in members[:6]:
                 log("   ", m.name, m.size)
         for m in members:
+            lm = re.search(r"_(\d{3})(?:[-.]\w+)?$", os.path.basename(m.name))
+            if only_analysis and lm and int(lm.group(1)) != 0:
+                continue                      # Prognosedateien nicht erst einlesen (spart Zeit)
             data = tf.extractfile(m).read()
             if not data.startswith(b"\x89HDF"):
                 if verbose:
@@ -308,7 +311,7 @@ def iso(t):
 # ---------- Zusatzprodukte: Radar 250 m, Hagel-Indikator, Gewitterkern, Doppler ----------
 BOUNDS250 = (47.1, 5.5, 55.2, 15.7)   # engerer Ausschnitt für das 250-m-Raster
 WIDTH250 = 3000
-N250 = 7                              # Bilder für 250 m (30 Minuten)
+N250 = 25                             # Bilder für 250 m (2 Stunden)
 DBZ_MIN = 8.0                         # darunter kein Regen (Rauschen)
 WIDTH_DOP = 1400
 SITE_RANGE_M = 150000.0
